@@ -15,11 +15,11 @@ Air Omnichord turns your webcam into a contactless instrument. The system tracks
 
 ## Technical Highlights
 
-* **Multithreaded Architecture:** The computer vision loop and Pygame rendering run on the main thread at 30 FPS, while a dedicated background thread handles real-time audio generation. Decoupling audio rendering prevents frame drops and audio crackling when hand-tracking inference spikes.
-* **Low-Latency Synthesis (~11.6ms):** Tuned audio buffer chunking to 512 samples at 44.1kHz to reduce input-to-sound latency below perceptible levels for live playing.
+* **Multithreaded Audio Engine:** he camera tracking and UI run at 30 FPS on the main thread, while the synth audio runs asynchronously on a background thread. This keeps the audio from cracking or dropping frames when the vision model slows down.
+* **Low Latency (~11ms):** Uses small 512-sample buffers at 44.1kHz to keep latency imperceptible while playing.
 * **Custom Waveform DSP:** Combines square-wave primary oscillators (35%) and triangle sub-harmonics (25%) through a `tanh` soft-clipping function to generate a warm, analog-style synth sound.
 * **Smooth Portamento:** Implements continuous exponential phase accumulation with adjustable glide speeds (`0.08`) for seamless pitch slides between chord changes without audio popping.
-* **Hysteresis Filtering:** Includes a 5-frame state buffer to filter out temporary MediaPipe tracking jitter and prevent accidental note mutes.
+* **Jitter Prevention:** Uses a 5-frame hysteresis filter so tiny tracking glitches don't trigger accidental note mutes.
 
 ---
 
@@ -37,3 +37,12 @@ Air Omnichord turns your webcam into a contactless instrument. The system tracks
    ```bash
    git clone [https://github.com/mukund-22/omnicord.git](https://github.com/mukund-22/omnicord.git)
    cd omnicord
+2. Create and activate virtual environment:
+   Mac/Linux
+   ```bash
+   python3 -m venv venv
+   source venv/bin/activate
+Windows 
+   ```bash
+   python -m venv venv
+   venv\Scripts\activate
