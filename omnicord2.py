@@ -7,30 +7,28 @@ import numpy as np
 import os
 import time
 import math
+import threading
 
 # 1. Initialize Pygame Graphics & High-Performance Audio Mixer Engine
-pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=256)
+pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512)
 pygame.init()
-pygame.mixer.set_num_channels(8)
+pygame.mixer.set_num_channels(4)
 
 width, height = 1000, 600
 screen = pygame.display.set_mode((width, height))
-pygame.display.set_caption("Air Omnichord Smooth Translucent Engine")
+pygame.display.set_caption("Air Omnichord Multi-Threaded Portamento Engine")
 clock = pygame.time.Clock()
 
-# SCALE FORMULAS (Rooted from C3 continuously upwards within the same octave)
-ROOT_SEMITONES = {
-    "C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11
-}
+ROOT_SEMITONES = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 roots_list = ["C", "D", "E", "F", "G", "A", "B"]
 
 CHORD_FORMULAS = {
-    "Major":      [0, 4, 7, 12, 16],
-    "Minor":      [0, 3, 7, 12, 15],
-    "Diminished": [0, 3, 6, 12],
-    "Augmented":  [0, 4, 8, 12],
-    "Maj 7th":    [0, 4, 7, 11, 14],
-    "Min 7th":    [0, 3, 7, 10, 14]
+    "MAJOR":      [0, 4, 7, 12, 16],
+    "MINOR":      [0, 3, 7, 12, 15],
+    "DIMINISHED": [0, 3, 6, 12],
+    "AUGMENTED":  [0, 4, 8, 12],
+    "MAJ 7TH":    [0, 4, 7, 11, 14],
+    "MIN 7TH":    [0, 3, 7, 10, 14]
 }
 qualities_list = list(CHORD_FORMULAS.keys())
 
@@ -41,57 +39,101 @@ def get_chord_frequencies(root, quality):
     frequencies = []
     for semitone in CHORD_FORMULAS[quality]:
         frequencies.append(base_freq * (2.0 ** (semitone / 12.0)))
-    return frequencies
-
-# --- STABLE VINTAGE GRUNGE AUDIO TONE ENGINE ---
-def generate_ambient_pad_loop(frequencies, sample_rate=44100):
-    duration = 4.0  
-    t = np.linspace(0, duration, int(sample_rate * duration), False)
-    mixed_wave = np.zeros_like(t)
-    
-    hardware_drift = 1.0 
-    
-    for base_f in frequencies:
-        square = np.sign(np.sin(2 * np.pi * base_f * hardware_drift * t))
-        triangle_sub = 2.0 * np.abs(2.0 * ((base_f * 0.5) * hardware_drift * t % 1.0) - 1.0) - 1.0
-        mixed_wave += (square * 0.50) + (triangle_sub * 0.35)
         
-    mixed_wave = mixed_wave / (len(frequencies) * 1.2)
-    
-    drive = 1.5
-    saturated_wave = np.tanh(mixed_wave * drive)
-    
-    window_len = 24
-    padded_wave = np.pad(saturated_wave, (window_len, 0), mode='edge')
-    filtered_wave = np.convolve(padded_wave, np.ones(window_len)/window_len, mode='valid')
-    
-    left_channel = filtered_wave.copy()
-    right_channel = filtered_wave.copy()
-    
-    fade_len = int(sample_rate * 0.15)
-    fade_in = np.sin(np.linspace(0, np.pi/2, fade_len))
-    fade_out = np.cos(np.linspace(0, np.pi/2, fade_len))
-    
-    left_channel[:fade_len] = left_channel[:fade_len] * fade_in + left_channel[-fade_len:] * fade_out
-    right_channel[:fade_len] = right_channel[:fade_len] * fade_in + right_channel[-fade_len:] * fade_out
-    left_channel[-fade_len:] = left_channel[:fade_len]
-    right_channel[-fade_len:] = right_channel[:fade_len]
-    
-    stereo_wave = np.vstack((left_channel, right_channel)).T
-    audio_bytes = (stereo_wave * 13000).astype(np.int16).tobytes()
-    return pygame.mixer.Sound(buffer=audio_bytes)
+    # FIX: Dynamic padding to guarantee the engine always receives exactly 5 oscillator targets
+    while len(frequencies) < 5:
+        frequencies.append(0.0) # Zero out the unused oscillator slots explicitly
+        
+    return frequencies
+# --- THREAD-SAFE DYNAMIC PHASE ACCUMULATION SYNTH ENGINE ---
+class GlideSynthEngine:
+    def __init__(self, sample_rate=44100):
+        self.sample_rate = sample_rate
+        self.buffer_size = 512  # Small chunks for lightning-fast responsiveness
+        
+        self.num_oscillators = 5
+        self.current_freqs = np.zeros(self.num_oscillators, dtype=np.float32)
+        self.target_freqs = np.zeros(self.num_oscillators, dtype=np.float32)
+        self.phases = np.zeros(self.num_oscillators, dtype=np.float32)
+        
+        self.glide_speed = 0.08  # Smoother glide factor
+        self.is_muted = True
+        
+        # Thread locking mechanism to eliminate read/write data races
+        self.lock = threading.Lock()
+        
+        self.channel = pygame.mixer.Channel(0)
+        self.running = True
+        
+    def update_state(self, target_frequencies, is_muted):
+        """Updates internal engine vector targets safely from the main thread."""
+        freqs = list(target_frequencies)
+        while len(freqs) < self.num_oscillators:
+            freqs.append(freqs[-1] if freqs else 0.0)
+        
+        with self.lock:
+            self.target_freqs = np.array(freqs[:self.num_oscillators], dtype=np.float32)
+            self.is_muted = is_muted
+            
+            # Snap frequencies instantly if waking up from a complete mute cycle
+            if self.is_muted == False and np.sum(self.current_freqs) == 0:
+                self.current_freqs = self.target_freqs.copy()
 
-# --- RAM PRE-CACHING LOGIC MATRIX ---
-print("PRE-CACHING SECURE WAVEFORMS... PLEASE WAIT A MOMENT.")
-CHORD_CACHE = {}
-for r in roots_list:
-    for q in qualities_list:
-        sig = f"{r}_{q}"
-        freqs = get_chord_frequencies(r, q)
-        CHORD_CACHE[sig] = generate_ambient_pad_loop(freqs)
-print("ALL WAVEFORMS CACHED SECURELY INTO SYSTEM RAM.")
+    def start_audio_worker(self):
+        """Spawns an isolated background thread dedicated entirely to audio rendering."""
+        threading.Thread(target=self._audio_loop, daemon=True).start()
 
-# 2. Verify model weights framework
+    def _audio_loop(self):
+        """Asynchronous production loop constantly packing the Pygame channel queue."""
+        while self.running:
+            with self.lock:
+                is_muted = self.is_muted
+                actual_targets = np.zeros(self.num_oscillators, dtype=np.float32) if is_muted else self.target_freqs
+                # Process exponential interpolation values smoothly
+                self.current_freqs += (actual_targets - self.current_freqs) * self.glide_speed
+                current_freqs_copy = self.current_freqs.copy()
+
+            output_wave = np.zeros(self.buffer_size, dtype=np.float32)
+            
+            # Vectorized continuous wave generation
+            for i in range(self.num_oscillators):
+                freq = current_freqs_copy[i]
+                if freq < 20.0:
+                    continue
+                
+                phase_step = (2.0 * np.pi * freq) / self.sample_rate
+                sample_phases = self.phases[i] + np.arange(self.buffer_size) * phase_step
+                self.phases[i] = (self.phases[i] + self.buffer_size * phase_step) % (2.0 * np.pi)
+                
+                square = np.sign(np.sin(sample_phases))
+                triangle_sub = 2.0 * np.abs(2.0 * ((sample_phases * 0.5) % (2.0 * np.pi)) / (2.0 * np.pi) - 1.0) - 1.0
+                output_wave += (square * 0.35) + (triangle_sub * 0.25)
+                
+            # Warm saturation clipping
+            output_wave = np.tanh(output_wave / (self.num_oscillators * 0.75))
+            
+            # Build 16-Bit Dual-Channel Stereo Signed Output Matrices
+            stereo_out = np.vstack((output_wave, output_wave)).T
+            raw_pcm_chunk = (stereo_out * 12000).astype(np.int16)
+            
+            chunk_sound = pygame.mixer.Sound(buffer=raw_pcm_chunk.tobytes())
+            
+            # Keep queue continuously saturated to shield against tracking frame latency drops
+            while self.channel.get_queue() and self.running:
+                time.sleep(0.001)
+                
+            if not self.running:
+                break
+                
+            self.channel.queue(chunk_sound)
+            if not self.channel.get_busy() and not is_muted:
+                self.channel.play(chunk_sound)
+
+# Instantiate and fire background audio thread
+synth = GlideSynthEngine()
+synth.start_audio_worker()
+
+# 2. Verify MediaPipe Model Footprints Framework
 MODEL_PATH = "hand_landmarker.task"
 if not os.path.exists(MODEL_PATH):
     print("Downloading MediaPipe model weights framework...")
@@ -102,67 +144,55 @@ if not os.path.exists(MODEL_PATH):
     with urllib.request.urlopen(url, context=context) as response, open(MODEL_PATH, 'wb') as out_file:
         out_file.write(response.read())
 
-# 3. Configure Multi-Hand Pipeline
 base_options = python.BaseOptions(model_asset_path=MODEL_PATH, delegate=python.BaseOptions.Delegate.CPU)
-options = vision.HandLandmarkerOptions(
-    base_options=base_options, running_mode=vision.RunningMode.VIDEO, num_hands=2
-)
+options = vision.HandLandmarkerOptions(base_options=base_options, running_mode=vision.RunningMode.VIDEO, num_hands=2)
 landmarker = vision.HandLandmarker.create_from_options(options)
 
-# 4. Initialize Hardware Capture
+# Initialize Capture Device
 cap = cv2.VideoCapture(0)
 cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-
 start_time = time.time()
 
-# REFINED UPGRADED SANS-SERIF TYPOGRAPHY ALIGNMENT
-font = pygame.font.SysFont("Helvetica", 20, bold=False)
-small_font = pygame.font.SysFont("Helvetica", 13, bold=False)
+# 3. Typography Architecture Design Setup (Clean Monochrome Premium)
+font = pygame.font.SysFont("Helvetica", 22, bold=False)
+small_font = pygame.font.SysFont("Helvetica", 14, bold=False)
 
-# ULTRA-SMOOTH TEXT BLITTER COMPONENT
-def draw_smooth_text(surface, text, font_obj, color, center_pos):
-    """Renders text cleanly onto an opaque substrate buffer before blitting to eliminate alpha edge distortion."""
-    text_raw = font_obj.render(text, True, color)
-    text_rect = text_raw.get_rect()
+def draw_premium_text(surface, text, font_obj, color, center_pos):
+    """Renders high-contrast drop-shadow typography onto dynamic video buffers."""
+    text_str = str(text).upper()
     
-    # Generate an isolated solid buffer surface to stabilize antialiasing vectors cleanly
-    temp_surf = pygame.Surface((text_rect.width + 4, text_rect.height + 4))
-    # Pick a flat chroma background color opposing the target ink
-    bg_chroma = (255, 0, 255) if color != (255, 0, 255) else (0, 0, 0)
-    temp_surf.fill(bg_chroma)
-    temp_surf.set_colorkey(bg_chroma)
+    # Shadow substrate layer
+    shadow_surface = font_obj.render(text_str, True, (0, 0, 0))
+    shadow_rect = shadow_surface.get_rect(center=(center_pos[0] + 1, center_pos[1] + 1))
+    surface.blit(shadow_surface, shadow_rect)
     
-    temp_surf.blit(text_raw, (2, 2))
-    dest_rect = temp_surf.get_rect(center=center_pos)
-    surface.blit(temp_surf, dest_rect)
+    # Text asset face layer
+    text_surface = font_obj.render(text_str, True, color)
+    text_rect = text_surface.get_rect(center=center_pos)
+    surface.blit(text_surface, text_rect)
 
-channel_A = pygame.mixer.Channel(0)
-channel_B = pygame.mixer.Channel(1)
-current_active_channel = channel_A
-
-active_chord_signature = None
-stop_triggered = False
-
+# Hysteresis Filter State Machine Registers
 consecutive_mute_frames = 0
 MUTE_THRESHOLD_FRAMES = 5
 
 current_root = "C"
-current_quality = "Major"
+current_quality = "MAJOR"
 
-# Layout Dimensions
+# Rigid Interface Geometry Parameters
 dial_radius = 180
 center_core_radius = 45 
-left_dial_center = (280, height // 2)
-right_dial_center = (width - 280, height // 2)
+left_dial_center = (280, 300)
+right_dial_center = (720, 300)
 
-print("HUD Monochrome Crossfade Engine Live! Press ESC to close.")
+print("Thread-Isolated Omnichord Engine Live! Press ESC to exit.")
 
 running = True
 while running and cap.isOpened():
     for event in pygame.event.get():
         if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
             running = False
+            synth.running = False
 
     success, raw_frame = cap.read()
     if not success:
@@ -177,7 +207,7 @@ while running and cap.isOpened():
     
     try:
         results = landmarker.detect_for_video(mp_image, timestamp_ms)
-    except Exception as e:
+    except Exception:
         continue
 
     pygame_frame = np.transpose(rgb_frame, (1, 0, 2))
@@ -193,7 +223,6 @@ while running and cap.isOpened():
     left_core_mute_active = False
     right_core_major_active = False
 
-    # Extract and spatially sort incoming hand positions
     raw_hands = []
     if results.hand_landmarks:
         for landmarks in results.hand_landmarks:
@@ -203,47 +232,62 @@ while running and cap.isOpened():
             raw_hands.append((cx, cy))
             active_pointers.append((cx, cy))
 
+    # SORT HORIZONTALLY TO STABILIZE DOCK VECTOR INDEX ASSIGNMENTS
     sorted_hands = sorted(raw_hands, key=lambda hand: hand[0])
 
-    # --- ADVANCED SPATIAL BOUNDARY DETECTOR ---
-    for (cx, cy) in sorted_hands:
-        if cx < width // 2:
-            lx = cx - left_dial_center[0]
-            ly = cy - left_dial_center[1]
-            l_dist = math.hypot(lx, ly)
-            
-            if l_dist <= dial_radius:
-                left_hand_active_in_dial = True
-                if l_dist <= center_core_radius:
-                    left_core_mute_active = True
-                else:
-                    l_angle = math.degrees(math.atan2(ly, lx))
-                    if l_angle < 0:
-                        l_angle += 360
-                    l_sector_angle = 360 / len(roots_list)
-                    l_sector_idx = int(l_angle // l_sector_angle)
-                    if 0 <= l_sector_idx < len(roots_list):
-                        detected_root = roots_list[l_sector_idx]
-        else:
-            rx = cx - right_dial_center[0]
-            ry = cy - right_dial_center[1]
-            r_dist = math.hypot(rx, ry)
-            
-            if r_dist <= dial_radius:
-                right_hand_active_in_dial = True
-                if r_dist <= center_core_radius:
-                    right_core_major_active = True
-                    detected_quality = "Major"
-                else:
-                    r_angle = math.degrees(math.atan2(ry, rx))
-                    if r_angle < 0:
-                        r_angle += 360
-                    r_sector_angle = 360 / len(qualities_list)
-                    r_sector_idx = int(r_angle // r_sector_angle)
-                    if 0 <= r_sector_idx < len(qualities_list):
-                        detected_quality = qualities_list[r_sector_idx]
+    left_hand_coord = None
+    right_hand_coord = None
 
-    # --- HYSTERESIS STABILITY FILTER ---
+    if len(sorted_hands) == 1:
+        h_x, h_y = sorted_hands[0]
+        if h_x < width // 2:
+            left_hand_coord = (h_x, h_y)
+        else:
+            right_hand_coord = (h_x, h_y)
+    elif len(sorted_hands) >= 2:
+        left_hand_coord = sorted_hands[0]
+        right_hand_coord = sorted_hands[-1]
+
+    # Process Left Hand Interactions (Scale Matrix Roots)
+    if left_hand_coord:
+        lx = left_hand_coord[0] - left_dial_center[0]
+        ly = left_hand_coord[1] - left_dial_center[1]
+        l_dist = math.hypot(lx, ly)
+        
+        if l_dist <= dial_radius:
+            left_hand_active_in_dial = True
+            if l_dist <= center_core_radius:
+                left_core_mute_active = True
+            else:
+                l_angle = math.degrees(math.atan2(ly, lx))
+                if l_angle < 0:
+                    l_angle += 360
+                l_sector_angle = 360 / len(roots_list)
+                l_sector_idx = int(l_angle // l_sector_angle)
+                if 0 <= l_sector_idx < len(roots_list):
+                    detected_root = roots_list[l_sector_idx]
+
+    # Process Right Hand Interactions (Chord Qualities Matrix)
+    if right_hand_coord:
+        rx = right_hand_coord[0] - right_dial_center[0]
+        ry = right_hand_coord[1] - right_dial_center[1]
+        r_dist = math.hypot(rx, ry)
+        
+        if r_dist <= dial_radius:
+            right_hand_active_in_dial = True
+            if r_dist <= center_core_radius:
+                right_core_major_active = True
+                detected_quality = "MAJOR"
+            else:
+                r_angle = math.degrees(math.atan2(ry, rx))
+                if r_angle < 0:
+                    r_angle += 360
+                r_sector_angle = 360 / len(qualities_list)
+                r_sector_idx = int(r_angle // r_sector_angle)
+                if 0 <= r_sector_idx < len(qualities_list):
+                    detected_quality = qualities_list[r_sector_idx]
+
+    # Hysteresis Filter Logic Sequences
     frame_wants_mute = left_core_mute_active or (not left_hand_active_in_dial) or (not right_hand_active_in_dial)
     if frame_wants_mute:
         consecutive_mute_frames += 1
@@ -256,20 +300,19 @@ while running and cap.isOpened():
         current_root = detected_root
         current_quality = detected_quality
 
-    # --- TRANSLUCENT HUD SURFACE GENERATION ---
+    # --- HUD SURFACE DRAW PASSES ---
     hud_surface = pygame.Surface((width, height), pygame.SRCALPHA)
     left_core_color = (255, 255, 255, 220) if left_core_mute_active else (0, 0, 0, 160)
     right_core_color = (255, 255, 255, 220) if right_core_major_active else (0, 0, 0, 160)
 
-    # --- UI RENDER: LEFT ROOT DIAL ---
-    pygame.draw.circle(hud_surface, (0, 0, 0, 130), left_dial_center, dial_radius)
-    pygame.draw.circle(hud_surface, (255, 255, 255, 90), left_dial_center, dial_radius, 2)
+    # Visual Component: Left Dial Layout
+    pygame.draw.circle(hud_surface, (0, 0, 0, 140), left_dial_center, dial_radius)
+    pygame.draw.circle(hud_surface, (255, 255, 255, 50), left_dial_center, dial_radius, 1)
     pygame.draw.circle(hud_surface, left_core_color, left_dial_center, center_core_radius)
-    pygame.draw.circle(hud_surface, (255, 255, 255, 120), left_dial_center, center_core_radius, 2)
+    pygame.draw.circle(hud_surface, (255, 255, 255, 90), left_dial_center, center_core_radius, 1)
     
-    # Render smooth center text markers
     lbl_stop_l_color = (0, 0, 0) if left_core_mute_active else (255, 255, 255)
-    draw_smooth_text(hud_surface, "OFF", small_font, lbl_stop_l_color, left_dial_center)
+    draw_premium_text(hud_surface, "OFF", small_font, lbl_stop_l_color, left_dial_center)
     
     l_sector_angle = 360 / len(roots_list)
     for idx, r_name in enumerate(roots_list):
@@ -277,23 +320,23 @@ while running and cap.isOpened():
         angle_rad = math.radians(idx * l_sector_angle)
         line_x = left_dial_center[0] + dial_radius * math.cos(angle_rad)
         line_y = left_dial_center[1] + dial_radius * math.sin(angle_rad)
-        pygame.draw.line(hud_surface, (255, 255, 255, 40), left_dial_center, (line_x, line_y), 1)
+        pygame.draw.line(hud_surface, (255, 255, 255, 25), left_dial_center, (int(line_x), int(line_y)), 1)
         
         mid_angle = math.radians((idx + 0.5) * l_sector_angle)
         text_x = left_dial_center[0] + (dial_radius * 0.65) * math.cos(mid_angle)
         text_y = left_dial_center[1] + (dial_radius * 0.65) * math.sin(mid_angle)
         
-        r_color = (255, 255, 255) if is_chosen else (180, 180, 180)
-        draw_smooth_text(hud_surface, r_name, font, r_color, (int(text_x), int(text_y)))
+        r_color = (255, 255, 255) if is_chosen else (140, 140, 140)
+        draw_premium_text(hud_surface, r_name, font, r_color, (int(text_x), int(text_y)))
 
-    # --- UI RENDER: RIGHT QUALITY DIAL ---
-    pygame.draw.circle(hud_surface, (0, 0, 0, 130), right_dial_center, dial_radius)
-    pygame.draw.circle(hud_surface, (255, 255, 255, 90), right_dial_center, dial_radius, 2)
+    # Visual Component: Right Dial Layout
+    pygame.draw.circle(hud_surface, (0, 0, 0, 140), right_dial_center, dial_radius)
+    pygame.draw.circle(hud_surface, (255, 255, 255, 50), right_dial_center, dial_radius, 1)
     pygame.draw.circle(hud_surface, right_core_color, right_dial_center, center_core_radius)
-    pygame.draw.circle(hud_surface, (255, 255, 255, 120), right_dial_center, center_core_radius, 2)
+    pygame.draw.circle(hud_surface, (255, 255, 255, 90), right_dial_center, center_core_radius, 1)
     
     lbl_stop_r_color = (0, 0, 0) if right_core_major_active else (255, 255, 255)
-    draw_smooth_text(hud_surface, "MAJOR", small_font, lbl_stop_r_color, right_dial_center)
+    draw_premium_text(hud_surface, "MAJOR", small_font, lbl_stop_r_color, right_dial_center)
 
     r_sector_angle = 360 / len(qualities_list)
     for idx, q_name in enumerate(qualities_list):
@@ -301,57 +344,40 @@ while running and cap.isOpened():
         angle_rad = math.radians(idx * r_sector_angle)
         line_x = right_dial_center[0] + dial_radius * math.cos(angle_rad)
         line_y = right_dial_center[1] + dial_radius * math.sin(angle_rad)
-        pygame.draw.line(hud_surface, (255, 255, 255, 40), right_dial_center, (line_x, line_y), 1)
+        pygame.draw.line(hud_surface, (255, 255, 255, 25), right_dial_center, (int(line_x), int(line_y)), 1)
         
         mid_angle = math.radians((idx + 0.5) * r_sector_angle)
         text_x = right_dial_center[0] + (dial_radius * 0.65) * math.cos(mid_angle)
         text_y = right_dial_center[1] + (dial_radius * 0.65) * math.sin(mid_angle)
         
-        q_color = (255, 255, 255) if is_chosen else (180, 180, 180)
-        draw_smooth_text(hud_surface, q_name, small_font, q_color, (int(text_x), int(text_y)))
+        q_color = (255, 255, 255) if is_chosen else (140, 140, 140)
+        draw_premium_text(hud_surface, q_name, small_font, q_color, (int(text_x), int(text_y)))
 
-    # Render tracking markers
+    # Minimalist Indicator Target Tracking Dots
     for (pt_x, pt_y) in active_pointers:
-        pygame.draw.circle(hud_surface, (255, 255, 255, 220), (pt_x, pt_y), 10)
-        pygame.draw.circle(hud_surface, (0, 0, 0, 255), (pt_x, pt_y), 4)
+        pygame.draw.circle(hud_surface, (255, 255, 255, 240), (pt_x, pt_y), 5)
+        pygame.draw.circle(hud_surface, (0, 0, 0, 255), (pt_x, pt_y), 2)
 
-    # Global Top Banner UI Panel Configuration
-    panel_surf = pygame.Surface((340, 50), pygame.SRCALPHA)
+    # Master Text Information Substrate Header Rect
+    panel_surf = pygame.Surface((360, 44), pygame.SRCALPHA)
     panel_surf.fill((0, 0, 0, 180)) 
-    pygame.draw.rect(panel_surf, (255, 255, 255, 200), (0, 0, 340, 50), 2, border_radius=6)
-    hud_surface.blit(panel_surf, (width // 2 - 170, 15))
+    pygame.draw.rect(panel_surf, (255, 255, 255, 40), (0, 0, 360, 44), 1, border_radius=4)
+    hud_surface.blit(panel_surf, (width // 2 - 180, 20))
 
     display_msg = "MUTED" if should_stop_audio else f"{current_root} {current_quality}"
-    draw_smooth_text(hud_surface, display_msg, font, (255, 255, 255), (width // 2, 40))
+    draw_premium_text(hud_surface, display_msg, font, (255, 255, 255), (width // 2, 42))
 
     screen.blit(hud_surface, (0, 0))
 
-    # --- ZERO-LATENCY INTERPOLATED AUDIO STREAM CROSSFADER ---
-    if should_stop_audio:
-        if not stop_triggered:
-            channel_A.fadeout(200)
-            channel_B.fadeout(200)
-            active_chord_signature = None
-            stop_triggered = True
-    else:
-        stop_triggered = False
-        chord_sig = f"{current_root}_{current_quality}"
-        if chord_sig != active_chord_signature:
-            synth_loop = CHORD_CACHE[chord_sig]
-            
-            current_active_channel.fadeout(400)
-            
-            if current_active_channel == channel_A:
-                current_active_channel = channel_B
-            else:
-                current_active_channel = channel_A
-                
-            current_active_channel.play(synth_loop, loops=-1, fade_ms=350)
-            active_chord_signature = chord_sig
+    # --- DISPATCH FREQUENCY SET TO ISOLATED BACKGROUND VOICE CLASS ---
+    target_freqs = get_chord_frequencies(current_root, current_quality)
+    synth.update_state(target_freqs, should_stop_audio)
 
     pygame.display.flip()
     clock.tick(30)
 
+# Clean shutdown operations
+synth.running = False
 cap.release()
 landmarker.close()
 pygame.quit()
