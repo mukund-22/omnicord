@@ -1,5 +1,3 @@
-# AirOmnicord
-
 # Air Omnichord
 
 A webcam-based spatial synthesizer that translates real-time hand gestures into polyphonic chords. Built in Python using MediaPipe, OpenCV, NumPy, and Pygame.
@@ -31,18 +29,41 @@ Air Omnichord turns your webcam into a contactless instrument. The system tracks
 
 ---
 
-## Quickstart
+## Getting Started
 
-1. **Clone the repository:**
-   ```bash
-   git clone [https://github.com/mukund-22/omnicord.git](https://github.com/mukund-22/omnicord.git)
-   cd omnicord
-2. Create and activate virtual environment:
-   Mac/Linux
-   ```bash
-   python3 -m venv venv
-   source venv/bin/activate
-Windows 
-   ```bash
-   python -m venv venv
-   venv\Scripts\activate
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/mukund-22/omnicord.git
+cd omnicord
+```
+
+### 2. Create and Activate a Virtual Environment
+
+#### macOS / Linux
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+```
+
+#### Windows
+
+```bash
+python -m venv venv
+venv\Scripts\activate
+```
+
+### 3. Install Required Packages
+
+```bash
+pip install opencv-python mediapipe pygame numpy
+```
+
+### 4. Run the Application
+
+```bash
+python main.py
+```
+
+> **Note:** The required MediaPipe model file will be downloaded automatically on the first launch if it is not already present.
